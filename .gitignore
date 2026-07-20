@@ -1,0 +1,19 @@
+# Personal naming examples (real household names) -- keep the .sample.md instead
+naming-examples.md
+
+# Local deployment config: absolute paths, uid/gid
+.env
+
+# Runtime data. Never commit: credentials, and logs containing the filenames
+# of personal documents (medical, financial).
+claude-config/
+state/
+pre-strip-backup/
+*.jsonl
+
+# Backups of unrelated infrastructure config
+*.bak-*
+
+__pycache__/
+*.pyc
+lock

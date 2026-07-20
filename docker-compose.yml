@@ -1,0 +1,36 @@
+services:
+  scan-renamer:
+    build:
+      context: .
+      args:
+        UID: "${RUN_UID:-1000}"
+        GID: "${RUN_GID:-1000}"
+    image: scan-renamer:latest
+    container_name: scan-renamer
+    restart: unless-stopped
+    # Host group membership does not propagate into containers. If your scans
+    # live in a shared-group tree -- e.g. written by a sync daemon running as a
+    # different uid -- grant that gid explicitly or every write is denied.
+    group_add:
+      - "${SCAN_GID:-1000}"
+    environment:
+      # How long a file must sit untouched before we read it, so we never pick
+      # up a scan the sync client is still writing.
+      SETTLE_SECONDS: "${SETTLE_SECONDS:-60}"
+      POLL_SECONDS: "${POLL_SECONDS:-60}"
+      STRIP_BLANKS: "${STRIP_BLANKS:-1}"
+    volumes:
+      - "${SCANS_DIR:?set SCANS_DIR in .env}:/scans"
+      # Persistent data, kept OUT of the repo: Claude's credentials, and the
+      # rename/strip logs that undo.py reads.
+      - "${DATA_DIR:?set DATA_DIR in .env}/claude-config:/claude-config"
+      - "${DATA_DIR:?set DATA_DIR in .env}/state:/state"
+      # Your own naming examples. Gitignored; the container falls back to the
+      # committed naming-examples.sample.md when this file is absent.
+      - "./naming-examples.md:/app/naming-examples.md:ro"
+    # No inbound network needed; Claude's API calls go out over the default bridge.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
