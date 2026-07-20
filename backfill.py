@@ -86,7 +86,7 @@ def main() -> int:
                     help="skip any path containing this substring")
     args = ap.parse_args()
 
-    # Match Insync's umask so rewritten PDFs stay group-writable (664).
+    # Match the sync client's umask so rewritten PDFs stay group-writable (664).
     os.umask(0o002)
 
     todo = []

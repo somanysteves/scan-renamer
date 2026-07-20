@@ -203,8 +203,8 @@ def strip(pdf: Path, apply: bool = False):
             return result
 
         st = pdf.stat()
-        # Replace in place so Insync uploads this as a new revision of the same
-        # Drive file, which keeps the pre-strip version recoverable.
+        # Replace in place so the sync client uploads this as a new revision of
+        # the same remote file, keeping the pre-strip version recoverable.
         os.replace(tmp, pdf)
         os.utime(pdf, (st.st_atime, st.st_mtime))  # keep the scan time
         result["changed"] = True

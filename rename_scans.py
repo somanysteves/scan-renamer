@@ -3,8 +3,8 @@
 
 Design notes:
   * This is a reconciler, not an event handler. It scans the folder for files
-    that still carry a scanner-default name and processes them. Insync writes
-    temp files and renames them, so inotify events are noisy and droppable;
+    that still carry a scanner-default name and processes them. Sync clients write
+    temp files and rename them, so inotify events are noisy and droppable;
     re-scanning is cheap and self-healing. A missed event costs one timer
     interval, not a lost file.
   * Claude runs read-only. It reads the scan and returns metadata as JSON.
@@ -352,8 +352,8 @@ def main() -> int:
                     help=f"loop forever, re-scanning every POLL_SECONDS")
     args = ap.parse_args()
 
-    # Match Insync's umask so rewritten PDFs stay group-writable (664) rather
-    # than reintroducing the 644 files that caused the permission mess.
+    # Match the sync client's umask so rewritten PDFs stay group-writable
+    # (664) rather than creating 644 files it then cannot update.
     os.umask(0o002)
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
