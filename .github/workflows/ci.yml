@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is what Debian bookworm ships, which is what the image runs on.
+        # Anything newer is only there to catch us relying on a later feature.
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install tooling
+        run: pip install --disable-pip-version-check pytest ruff
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Test
+        run: pytest
+
+  image:
+    # The image is the deliverable, so a Dockerfile that no longer builds is a
+    # broken build even when every test passes. Not pushed anywhere.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image
+        run: docker build -t scan-renamer:ci .
+
+      - name: The entrypoint should start and explain itself
+        run: docker run --rm --entrypoint python3 scan-renamer:ci /app/rename_scans.py --help
+
+      - name: A container with no credentials must fail loudly, not quietly
+        run: |
+          set +e
+          out=$(docker run --rm -e STATE_DIR=/tmp/state -e SCAN_DIR=/tmp \
+                  -e CLAUDE_CONFIG_DIR=/tmp/none scan-renamer:ci --now 2>&1)
+          rc=$?
+          echo "$out"
+          test "$rc" -eq 3 || { echo "expected exit 3, got $rc"; exit 1; }
+          echo "$out" | grep -q "AUTHENTICATION FAILURE" \
+            || { echo "expected a loud banner"; exit 1; }
+
+      - name: The compose file should be valid
+        run: |
+          SCANS_DIR=/tmp/scans DATA_DIR=/tmp/data docker compose config >/dev/null

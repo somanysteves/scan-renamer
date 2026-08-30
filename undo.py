@@ -15,7 +15,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 SCAN_DIR = Path(os.environ.get("SCAN_DIR", "/scans"))
@@ -70,7 +70,7 @@ def parse_since(text):
         sys.exit(f"bad --since value: {text!r} (use e.g. 30m, 2h, 1d)")
     n, unit = int(m.group(1)), m.group(2).lower()
     delta = {"m": timedelta(minutes=n), "h": timedelta(hours=n), "d": timedelta(days=n)}
-    return datetime.now(timezone.utc) - delta[unit]
+    return datetime.now(UTC) - delta[unit]
 
 
 def main():

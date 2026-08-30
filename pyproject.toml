@@ -1,0 +1,36 @@
+# Tooling configuration only. scan-renamer is deployed as a container image,
+# not installed as a package, so there is deliberately no [build-system] here.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The modules under test are top-level scripts, not an installed package.
+pythonpath = ["."]
+addopts = "-q --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "B",    # bugbear
+    "UP",   # pyupgrade
+    "C4",   # comprehensions
+    "SIM",  # simplifications
+    "RUF",
+]
+[tool.ruff.lint.per-file-ignores]
+# Tests reach into module internals deliberately, and read better with the
+# arrangement they have.
+"tests/*" = ["E501"]
+
+[tool.ruff.format]
+# Not enforced in CI. Running the formatter over the existing modules rewrites
+# roughly 650 lines of otherwise-untouched code, which would bury real changes
+# in git blame. Format new files freely; reformat old ones only in a commit
+# that does nothing else.
+quote-style = "double"

@@ -18,7 +18,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 SCAN_DIR = Path(os.environ.get("SCAN_DIR", "/scans"))
@@ -99,7 +99,7 @@ def main():
                 continue
             log.write(json.dumps({
                 "old": src.name, "new": dst.name, "migration": True,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "ts": datetime.now(UTC).isoformat(timespec="seconds"),
             }) + "\n")
             done += 1
     print(f"\nmigrated {done} file(s); undo.py --since 1h reverses this")

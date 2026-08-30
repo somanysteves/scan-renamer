@@ -1,0 +1,54 @@
+name: Bug report
+description: Something the watcher did that it should not have
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not paste real document contents or filenames from your own
+        archive. Redact names, account numbers, and anything you would not want
+        in a public issue.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did the watcher do, and what did you expect instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output
+      description: |
+        `docker compose logs --tail 200`, redacted. If a scan was skipped, the
+        `SKIP <file>: <reason>` line is the useful part.
+      render: text
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part
+      options:
+        - Naming (wrong or ugly filename)
+        - Blank-page stripping (kept a blank, or removed a real page)
+        - Watcher (did not pick a file up, or picked up the wrong one)
+        - Credentials / container health
+        - undo, backfill, or migrate
+        - Something else
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Commit or image tag
+      placeholder: "git rev-parse --short HEAD"
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: Your .env with the secrets removed, and any non-default tuning.
+      render: shell
