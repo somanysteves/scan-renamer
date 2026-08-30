@@ -18,17 +18,22 @@ blank pages or deletes signature pages. Instead:
 Only a handful of pages per document ever land in the middle band, so the
 adjudication is cheap. Everything fails safe: any error, timeout, or unparsable
 answer keeps the page.
+
+The one thing that does NOT fail safe is a credential failure, and that is
+deliberate. Failing safe there means every ambiguous page is silently kept
+while the caller carries on rewriting files -- the folder churns, the logs look
+busy, and nothing tells you the model has not been reachable for a week.
+claude_cli.AuthFailure is allowed to propagate and stop the caller instead.
 """
 
 import argparse
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import claude_cli
@@ -127,7 +132,9 @@ def adjudicate(pdf: Path, page: int):
     """Render one page and ask Claude whether it is truly blank.
 
     Returns (is_blank, note). Fails safe to (False, reason) so an unreachable
-    or confused model never causes a page to be deleted.
+    or confused model never causes a page to be deleted -- except for a
+    credential failure, which propagates as claude_cli.AuthFailure because
+    quietly keeping every page would hide the outage rather than report it.
     """
     with tempfile.TemporaryDirectory() as td:
         prefix = Path(td) / f"page{page}"
@@ -222,7 +229,7 @@ def log_strip(state_dir: Path, result: dict) -> None:
             "file": result["file"], "pages": result["pages"],
             "removed": result["blank_pages"], "kept": result["kept"],
             "reason": result.get("reason", ""),
-            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
         }) + "\n")
 
 
@@ -238,7 +245,12 @@ def main() -> int:
         if not pdf.is_file():
             print(f"{pdf}: not found")
             continue
-        result = strip(pdf, apply=args.apply)
+        try:
+            result = strip(pdf, apply=args.apply)
+        except claude_cli.AuthFailure as e:
+            print(f"\nAUTHENTICATION FAILURE: {e}", file=sys.stderr)
+            print(f"{claude_cli.describe_auth()}", file=sys.stderr)
+            return 3
         blanks = result["blank_pages"]
         print(f"\n{pdf.name}  ({result['pages']} pages, "
               f"{len(blanks)} blank)  -- {result.get('reason','')}")

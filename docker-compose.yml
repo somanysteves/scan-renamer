@@ -14,6 +14,10 @@ services:
     group_add:
       - "${SCAN_GID:-1000}"
     environment:
+      # Preferred credential. Set it in .env (which is gitignored) and it wins
+      # over the mounted OAuth session; leave it unset to fall back to OAuth.
+      # Either way the container prints which one it is using at startup.
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       # How long a file must sit untouched before we read it, so we never pick
       # up a scan the sync client is still writing.
       SETTLE_SECONDS: "${SETTLE_SECONDS:-60}"

@@ -11,6 +11,11 @@ Design notes:
     This script builds and applies the filename. Scanned documents are
     untrusted input, so the model never gets a tool that can modify anything.
   * Every rename is appended to renames.jsonl so undo.py can reverse it.
+  * A credential failure stops the world. It is not a per-file problem, so it
+    must not look like one: it gets a banner, a marker in STATE_DIR, a failing
+    healthcheck and a non-zero exit, and it never consumes a file's attempt
+    budget. Silently skipping every scan for eleven days is the bug this
+    machinery exists to prevent.
 """
 
 import argparse
@@ -18,13 +23,13 @@ import fcntl
 import json
 import os
 import re
-import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import blankpages
+import claude_cli
 
 # Paths are env-configurable. The defaults are the container's bind-mount
 # points; set SCAN_DIR / STATE_DIR to run directly on a host instead.
@@ -33,6 +38,13 @@ STATE_DIR = Path(os.environ.get("STATE_DIR", "/state"))
 LOG_FILE = STATE_DIR / "renames.jsonl"
 SKIP_FILE = STATE_DIR / "skipped.jsonl"
 LOCK_FILE = STATE_DIR / "lock"
+# Written when the run halts on a credential or systemic failure, and removed
+# once a preflight succeeds again. The healthcheck reads it, so a broken
+# container shows as unhealthy rather than as a quiet one.
+HALT_FILE = STATE_DIR / "auth-failure.json"
+# Touched at the end of every pass. Its age is the other half of the
+# healthcheck: a watcher that has stopped looping is not healthy either.
+HEARTBEAT_FILE = STATE_DIR / "heartbeat"
 
 # A file must be this old before we touch it, so we never read a half-synced scan.
 SETTLE_SECONDS = int(os.environ.get("SETTLE_SECONDS", "60"))
@@ -44,6 +56,12 @@ CLAUDE_TIMEOUT = 300
 MAX_NAME_LEN = 120
 # How many times to retry a file that errored before giving up on it.
 MAX_ATTEMPTS = 3
+# Consecutive failed Claude calls before we stop believing the files are at
+# fault. Credential rejection is caught by the preflight, but a key revoked
+# *while running* only shows up as every call failing in a row -- and a
+# rejected key makes the CLI hang and retry rather than fail fast, so without
+# this the watcher would burn MAX_ATTEMPTS on every scan that arrived.
+MAX_CONSECUTIVE_FAILURES = int(os.environ.get("MAX_CONSECUTIVE_FAILURES", "5"))
 
 # Filenames that mean "the scanner named this, not a human".
 # Once renamed, a file stops matching and is never reconsidered.
@@ -126,7 +144,7 @@ Rules:
 
 
 def log_line(path: Path, record: dict) -> None:
-    record["ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    record["ts"] = datetime.now(UTC).isoformat(timespec="seconds")
     with path.open("a") as fh:
         fh.write(json.dumps(record) + "\n")
 
@@ -157,6 +175,11 @@ def give_up_on() -> set:
             continue
         if r.get("terminal"):
             done.add(name)
+            continue
+        if r.get("auth"):
+            # Written before credential failures halted the run. The file was
+            # never really tried, so it must not count toward MAX_ATTEMPTS.
+            continue
         attempts[name] = attempts.get(name, 0) + 1
     done.update(n for n, c in attempts.items() if c >= MAX_ATTEMPTS)
     return done
@@ -210,28 +233,77 @@ def clean(text, limit=40):
     return trim(text, limit).strip(" .")
 
 
+class SystemicFailure(RuntimeError):
+    """Too many calls failed in a row to keep blaming the files."""
+
+
 def ask_claude(path: Path):
+    """Identify one scan. Returns (meta, reason); raises on credential death.
+
+    The invocation itself lives in claude_cli so that this and the blank-page
+    adjudicator cannot drift apart in how they recognise an auth failure --
+    which is exactly what let one of them fail loudly while the other failed
+    safe and kept the folder looking busy.
+    """
+    return claude_cli.ask_json(
+        PROMPT.format(path=path.name, examples=load_examples()),
+        cwd=str(path.parent),
+        timeout=CLAUDE_TIMEOUT,
+    )
+
+
+def halt(title: str, detail: str, mode: str = "") -> None:
+    """Announce an unrecoverable condition and leave a marker behind.
+
+    Loud on three channels at once, because the failure this replaces was
+    invisible on all of them: a banner in the logs, a file in STATE_DIR that
+    the healthcheck fails on, and (via the caller) a non-zero exit that turns
+    the container into a visibly restarting one.
+    """
+    bar = "=" * 72
+    lines = [
+        "", bar, f"{title} -- NO SCANS WILL BE PROCESSED", bar,
+        f"  {detail}",
+        f"  {claude_cli.describe_auth()}",
+        "  Fix: put ANTHROPIC_API_KEY in .env and re-run `docker compose up -d`,",
+        "       or redo the interactive login to refresh the OAuth session.",
+        f"  Marker: {HALT_FILE}",
+        bar, "",
+    ]
+    print("\n".join(lines), file=sys.stderr, flush=True)
     try:
-        proc = subprocess.run(
-            ["claude", "-p",
-             PROMPT.format(path=path.name, examples=load_examples()),
-             "--allowed-tools", "Read"],
-            cwd=str(path.parent),
-            capture_output=True,
-            text=True,
-            timeout=CLAUDE_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        return None, "timeout"
-    if proc.returncode != 0:
-        return None, f"claude exit {proc.returncode}: {proc.stderr.strip()[:200]}"
-    m = re.search(r"\{.*\}", proc.stdout, re.S)
-    if not m:
-        return None, f"no JSON in reply: {proc.stdout.strip()[:200]}"
-    try:
-        return json.loads(m.group(0)), None
-    except json.JSONDecodeError as e:
-        return None, f"bad JSON: {e}"
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        HALT_FILE.write_text(json.dumps({
+            "error": detail,
+            "title": title,
+            "mode": mode,
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+        }, indent=2) + "\n")
+    except OSError as e:
+        print(f"  (could not write {HALT_FILE}: {e})", file=sys.stderr, flush=True)
+
+
+def healthcheck() -> int:
+    """Exit 0 if the watcher is working, 1 if it is stuck. Used by Docker."""
+    if HALT_FILE.exists():
+        try:
+            rec = json.loads(HALT_FILE.read_text())
+            print(f"unhealthy: {rec.get('title', 'halted')}: "
+                  f"{str(rec.get('error', ''))[:150]}")
+        except (OSError, json.JSONDecodeError):
+            print("unhealthy: halt marker present")
+        return 1
+    if not HEARTBEAT_FILE.exists():
+        print("unhealthy: no pass has completed yet")
+        return 1
+    age = time.time() - HEARTBEAT_FILE.stat().st_mtime
+    # Three missed polls, plus room for one slow document under way.
+    limit = POLL_SECONDS * 3 + CLAUDE_TIMEOUT
+    if age > limit:
+        print(f"unhealthy: last completed pass {int(age)}s ago (limit {limit}s)")
+        return 1
+    print(f"ok: last completed pass {int(age)}s ago")
+    return 0
 
 
 def build_name(meta: dict, src: Path) -> str:
@@ -279,8 +351,13 @@ def unique(dest: Path) -> Path:
     return dest.with_name(f"{dest.stem} -{int(time.time())}{dest.suffix}")
 
 
-def reconcile(args) -> int:
-    """One pass: find scanner-named files that have settled, and name them."""
+def reconcile(args, streak=None) -> int:
+    """One pass: find scanner-named files that have settled, and name them.
+
+    `streak` carries the consecutive-failure count across passes; a systemic
+    problem that only shows up as "every call fails" would otherwise reset
+    every poll interval and never be noticed.
+    """
     skip = give_up_on()
     now = time.time()
     todo = [
@@ -304,12 +381,15 @@ def reconcile(args) -> int:
                 res = blankpages.strip(src, apply=not args.dry_run)
                 if res["blank_pages"]:
                     verb = "would remove" if args.dry_run else "removed"
+                    note = ("" if res["changed"] or args.dry_run
+                            else " -- " + res.get("reason", ""))
                     print(f"  {src.name}: {verb} blank page(s) "
-                          f"{res['blank_pages']} of {res['pages']}"
-                          f"{'' if res['changed'] or args.dry_run else ' -- ' + res.get('reason','')}",
+                          f"{res['blank_pages']} of {res['pages']}{note}",
                           flush=True)
                     if not args.dry_run:
                         blankpages.log_strip(STATE_DIR, res)
+            except claude_cli.AuthFailure:
+                raise  # credentials, not this file -- must not be swallowed
             except Exception as e:  # never let stripping block the rename
                 print(f"  {src.name}: blank-page check failed: {e!r}", flush=True)
 
@@ -318,7 +398,14 @@ def reconcile(args) -> int:
             print(f"  SKIP {src.name}: {err}")
             if not args.dry_run:
                 log_line(SKIP_FILE, {"old": src.name, "reason": err})
+            if streak is not None:
+                streak[0] += 1
+                if streak[0] >= MAX_CONSECUTIVE_FAILURES:
+                    raise SystemicFailure(
+                        f"{streak[0]} Claude calls failed in a row; last was: {err}")
             continue
+        if streak is not None:
+            streak[0] = 0  # the call worked, whatever we decide about the file
         if not meta.get("confident", False):
             print(f"  SKIP {src.name}: model not confident, leaving alone")
             if not args.dry_run:
@@ -349,8 +436,15 @@ def main() -> int:
     ap.add_argument("--now", action="store_true",
                     help="ignore the settle delay (for testing)")
     ap.add_argument("--watch", action="store_true",
-                    help=f"loop forever, re-scanning every POLL_SECONDS")
+                    help="loop forever, re-scanning every POLL_SECONDS")
+    ap.add_argument("--healthcheck", action="store_true",
+                    help="exit non-zero if the watcher is halted or stalled")
     args = ap.parse_args()
+
+    # Answered before the lock: the watcher holds it for the container's whole
+    # life, so a healthcheck that waited for it would never get one.
+    if args.healthcheck:
+        return healthcheck()
 
     # Match the sync client's umask so rewritten PDFs stay group-writable
     # (664) rather than creating 644 files it then cannot update.
@@ -368,8 +462,30 @@ def main() -> int:
         print(f"scan dir not found: {SCAN_DIR}", file=sys.stderr)
         return 1
 
+    # Prove the credentials before touching a single scan. Without this a
+    # rejected key is invisible until it has burned every file's attempt
+    # budget, because the CLI hangs and retries instead of failing fast.
+    print(claude_cli.describe_auth(), flush=True)
+    try:
+        claude_cli.preflight()
+    except claude_cli.AuthFailure as e:
+        halt("AUTHENTICATION FAILURE", str(e), e.mode)
+        return 3
+    print("auth ok", flush=True)
+    # Credentials work, so any marker from a previous run is stale. Clearing it
+    # here is what makes the container go healthy again on its own once the key
+    # is fixed -- no manual cleanup step to forget.
+    HALT_FILE.unlink(missing_ok=True)
+
+    streak = [0]
     if not args.watch:
-        rc = reconcile(args)
+        try:
+            rc = reconcile(args, streak)
+        except (claude_cli.AuthFailure, SystemicFailure) as e:
+            halt(type(e).__name__.replace("Failure", " FAILURE").upper(),
+                 str(e), getattr(e, "mode", ""))
+            return 3
+        HEARTBEAT_FILE.touch()
         if rc == 0:
             print("done")
         return rc
@@ -377,7 +493,18 @@ def main() -> int:
     print(f"watching {SCAN_DIR} every {POLL_SECONDS}s", flush=True)
     while True:
         try:
-            reconcile(args)
+            reconcile(args, streak)
+            HEARTBEAT_FILE.touch()
+        except claude_cli.AuthFailure as e:
+            # Exit rather than loop. `restart: unless-stopped` then turns this
+            # into a visibly restarting container instead of a quiet one, and
+            # the next start re-runs the preflight, so fixing the key is the
+            # only thing needed to recover.
+            halt("AUTHENTICATION FAILURE", str(e), e.mode)
+            return 3
+        except SystemicFailure as e:
+            halt("REPEATED FAILURES", str(e))
+            return 3
         except Exception as e:  # never let one bad pass kill the watcher
             print(f"pass failed: {e!r}", file=sys.stderr, flush=True)
         time.sleep(POLL_SECONDS)

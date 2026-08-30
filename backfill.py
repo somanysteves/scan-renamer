@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import blankpages
+import claude_cli
 import rename_scans as R
 
 # Serialises the "pick a free name, then rename into it" step so two workers
@@ -48,6 +49,8 @@ def process(src: Path, apply: bool, do_strip: bool) -> dict:
                     blankpages.log_strip(R.STATE_DIR, res)
                 elif apply and not res["changed"]:
                     out["stripped"] += f" (NOT applied: {res.get('reason')})"
+        except claude_cli.AuthFailure:
+            raise  # credentials, not this file -- abort the whole run
         except Exception as e:
             out["error"] = f"strip failed: {e!r}"
 
@@ -89,6 +92,15 @@ def main() -> int:
     # Match the sync client's umask so rewritten PDFs stay group-writable (664).
     os.umask(0o002)
 
+    # A backfill can run for hours across thousands of files. Finding out at the
+    # end that the credentials were dead the whole time is the expensive way.
+    say(claude_cli.describe_auth())
+    try:
+        claude_cli.preflight()
+    except claude_cli.AuthFailure as e:
+        say(f"AUTHENTICATION FAILURE: {e}")
+        return 3
+
     todo = []
     for root in args.roots:
         for p in sorted(root.rglob("*")):
@@ -113,7 +125,15 @@ def main() -> int:
         # Iterate in submission order so the output reads in folder order,
         # even though the work itself runs concurrently.
         for fut, p in futs.items():
-            res = fut.result()
+            try:
+                res = fut.result()
+            except claude_cli.AuthFailure as e:
+                for other in futs:
+                    other.cancel()
+                say(f"\nAUTHENTICATION FAILURE after {done} file(s): {e}")
+                say(claude_cli.describe_auth())
+                say("Stopped. Nothing further was read or renamed.")
+                return 3
             results.append(res)
             done += 1
             rel = p.parent.name or "."
