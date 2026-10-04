@@ -156,6 +156,38 @@ def test_oauth_is_the_fallback_when_no_key_is_set(tmp_path, monkeypatch):
     assert claude_cli.auth_mode() == "oauth"
 
 
+def test_setup_token_is_used_when_no_key_is_set(tmp_path, monkeypatch):
+    (tmp_path / ".credentials.json").write_text("{}")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-whatever")
+    assert claude_cli.auth_mode() == "oauth-token"
+
+
+def test_api_key_beats_setup_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-whatever")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-whatever")
+    assert claude_cli.auth_mode() == "api-key"
+
+
+def test_blank_setup_token_is_not_a_credential(tmp_path, monkeypatch):
+    """docker-compose passes CLAUDE_CODE_OAUTH_TOKEN="" when .env leaves it unset."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "  ")
+    assert claude_cli.auth_mode() == "none"
+
+
+def test_describe_auth_never_reveals_the_setup_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-super-secret")
+    described = claude_cli.describe_auth()
+    assert "secret" not in described
+    assert "sk-ant" not in described
+
+
 def test_blank_api_key_is_not_a_credential(tmp_path, monkeypatch):
     """docker-compose passes ANTHROPIC_API_KEY="" when .env leaves it unset."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))

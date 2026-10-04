@@ -102,8 +102,9 @@ every write is denied. Find it with `stat -c %g "$SCANS_DIR"`.
 
 ## Credentials
 
-Two ways in. **`ANTHROPIC_API_KEY` wins whenever it is set**; the mounted OAuth
-session in `DATA_DIR/claude-config` is the fallback. The container prints which
+Three ways in, in order of precedence: `ANTHROPIC_API_KEY`, then
+`CLAUDE_CODE_OAUTH_TOKEN`, then the mounted OAuth session in
+`DATA_DIR/claude-config`. The container prints which
 one it is using on every start, so there is never any doubt:
 
 ```
@@ -123,6 +124,21 @@ docker compose up -d
 
 Billing is metered per token. The workload is small — one call to name a
 document, plus one per ambiguous page during blank-page adjudication.
+
+### Using a subscription token
+
+If you have a Claude subscription, `claude setup-token` (run anywhere you have
+the CLI) logs in through the browser and prints a token that lasts a year:
+
+```bash
+claude setup-token
+echo 'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...' >> .env
+docker compose up -d
+```
+
+This bills against the subscription. Unlike the interactive login below, it
+does not depend on a refresh token that lapses within weeks — but it does
+expire after a year, so note the renewal date somewhere you will see it.
 
 ### Using an OAuth session
 
@@ -166,8 +182,8 @@ AUTHENTICATION FAILURE -- NO SCANS WILL BE PROCESSED
 ========================================================================
   Failed to authenticate: OAuth session expired and could not be refreshed
   auth: OAuth session from /claude-config (billed to the subscription)
-  Fix: put ANTHROPIC_API_KEY in .env and re-run `docker compose up -d`,
-       or redo the interactive login to refresh the OAuth session.
+  Fix: put a fresh credential in .env and re-run `docker compose up -d`:
+       ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`.
   Marker: /state/auth-failure.json
 ========================================================================
 ```

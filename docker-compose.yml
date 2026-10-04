@@ -18,6 +18,9 @@ services:
       # over the mounted OAuth session; leave it unset to fall back to OAuth.
       # Either way the container prints which one it is using at startup.
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      # Subscription alternative: the year-long token printed by
+      # `claude setup-token`. Used when ANTHROPIC_API_KEY is unset.
+      CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN:-}"
       # How long a file must sit untouched before we read it, so we never pick
       # up a scan the sync client is still writing.
       SETTLE_SECONDS: "${SETTLE_SECONDS:-60}"

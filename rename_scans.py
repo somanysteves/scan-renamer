@@ -265,8 +265,8 @@ def halt(title: str, detail: str, mode: str = "") -> None:
         "", bar, f"{title} -- NO SCANS WILL BE PROCESSED", bar,
         f"  {detail}",
         f"  {claude_cli.describe_auth()}",
-        "  Fix: put ANTHROPIC_API_KEY in .env and re-run `docker compose up -d`,",
-        "       or redo the interactive login to refresh the OAuth session.",
+        "  Fix: put a fresh credential in .env and re-run `docker compose up -d`:",
+        "       ANTHROPIC_API_KEY, or CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`.",
         f"  Marker: {HALT_FILE}",
         bar, "",
     ]

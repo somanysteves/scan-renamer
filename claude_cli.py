@@ -63,12 +63,15 @@ class AuthFailure(RuntimeError):
 def auth_mode() -> str:
     """Which credential the CLI will actually use, decided the same way it is.
 
-    ANTHROPIC_API_KEY wins when set; otherwise the mounted OAuth session is
-    used. Returned as a short tag so startup can say which one is in play --
-    the previous setup gave no way to tell from the outside.
+    ANTHROPIC_API_KEY wins when set, then CLAUDE_CODE_OAUTH_TOKEN (the
+    year-long token from `claude setup-token`), then the mounted OAuth session.
+    Returned as a short tag so startup can say which one is in play -- the
+    previous setup gave no way to tell from the outside.
     """
     if os.environ.get("ANTHROPIC_API_KEY", "").strip():
         return "api-key"
+    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").strip():
+        return "oauth-token"
     config = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
     if (config / ".credentials.json").is_file():
         return "oauth"
@@ -80,6 +83,9 @@ def describe_auth() -> str:
     mode = auth_mode()
     if mode == "api-key":
         return "auth: ANTHROPIC_API_KEY (metered per token)"
+    if mode == "oauth-token":
+        return ("auth: CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token` "
+                "(billed to the subscription; expires a year after it was made)")
     if mode == "oauth":
         config = os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude")
         return f"auth: OAuth session from {config} (billed to the subscription)"
@@ -183,7 +189,8 @@ def preflight(timeout: int = PREFLIGHT_TIMEOUT) -> None:
     """
     if auth_mode() == "none":
         raise AuthFailure(
-            "no credentials: set ANTHROPIC_API_KEY, or log in so that "
+            "no credentials: set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN, "
+            "or log in so that "
             f"{os.environ.get('CLAUDE_CONFIG_DIR', '~/.claude')}/.credentials.json exists",
             "none")
 

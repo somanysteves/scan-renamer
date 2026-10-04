@@ -16,6 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import rename_scans as R
 
 
+@pytest.fixture(autouse=True)
+def no_ambient_credentials(monkeypatch):
+    """A developer's own credentials must not decide which auth path a test sees."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+
+
 @pytest.fixture
 def sandbox(tmp_path, monkeypatch):
     """Point rename_scans at throwaway scan and state directories."""
